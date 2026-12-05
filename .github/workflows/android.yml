@@ -1,0 +1,44 @@
+name: Android APK
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.10.2'
+      - name: Test SQLite ledger
+        run: python -m unittest discover -s tests -v
+      - name: Check web JavaScript
+        run: |
+          node --check web/app.js
+          node --check web/room.js
+          node tests/web-calculations.js
+      - name: Install Android SDK packages
+        run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+      - name: Build and verify APK
+        run: |
+          gradle --no-daemon :app:assembleDebug
+          cp app/build/outputs/apk/debug/app-debug.apk Otaq-Hesab.apk
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose Otaq-Hesab.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Otaq-Hesab-APK
+          path: Otaq-Hesab.apk
+          if-no-files-found: error

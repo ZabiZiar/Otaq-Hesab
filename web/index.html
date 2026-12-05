@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="ps" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#111827">
+  <title>اتاق حساب</title>
+  <link rel="stylesheet" href="/app.css">
+  <script defer src="/room.js"></script>
+  <script defer src="/app.js"></script>
+</head>
+<body>
+  <section id="gate" class="gate">
+    <div class="gate-card">
+      <span class="brand-icon" aria-hidden="true">▤</span>
+      <h1>اتاق حساب</h1>
+      <p>ګډ لګښتونه او د اتاق د ملګرو حساب</p>
+      <form id="login">
+        <label for="code">د اتاق کوډ</label>
+        <input id="code" name="code" dir="ltr" autocomplete="off" autocapitalize="characters" maxlength="10" required autofocus>
+        <button class="primary" type="submit">حساب ته ننوتل <span aria-hidden="true">←</span></button>
+        <small id="login-error" class="form-error" role="alert"></small>
+      </form>
+    </div>
+  </section>
+  <div id="shell" class="shell" hidden>
+    <aside class="sidebar">
+      <div class="brand"><span class="brand-icon" aria-hidden="true">▤</span><strong>اتاق حساب</strong></div>
+      <nav aria-label="اصلي مېنو">
+        <button data-view="dashboard" aria-current="page"><span class="nav-icon" aria-hidden="true">▦</span> لنډیز</button>
+        <button data-view="expenses"><span class="nav-icon" aria-hidden="true">▤</span> لګښتونه</button>
+        <button data-view="members"><span class="nav-icon" aria-hidden="true">◉</span> ملګري</button>
+        <button data-view="vendors"><span class="nav-icon" aria-hidden="true">⌂</span> دوکان</button>
+        <button data-view="attendance"><span class="nav-icon" aria-hidden="true">◷</span> تګ راتګ</button>
+        <button data-view="settle"><span class="nav-icon" aria-hidden="true">⇄</span> تصفیه</button>
+      </nav>
+      <div class="side-footer">
+        <button id="share" type="button" class="side-action"><span aria-hidden="true">⌁</span> د اتاق لینک</button>
+        <button id="logout" type="button" class="side-action"><span aria-hidden="true">↪</span> وتل</button>
+      </div>
+    </aside>
+    <main>
+      <header class="topbar">
+        <div class="top-info"><span id="status" class="status"><i></i><span>له اتاق سره نښتی</span></span></div>
+        <div class="actions">
+          <label class="month-control"><span>میاشت</span><input id="month" type="month" aria-label="د حساب میاشت" dir="ltr"></label>
+          <button id="mobile-share" type="button" class="ghost mobile-share" aria-label="د اتاق لینک">⌁</button>
+          <button id="add-expense" type="button" class="primary"><span aria-hidden="true">＋</span> لګښت ثبتول</button>
+        </div>
+      </header>
+      <div id="content"></div>
+    </main>
+  </div>
+  <dialog id="dialog">
+    <div class="dialog-top"><h2 id="dialog-title"></h2><button id="close-dialog" type="button" class="icon-button" aria-label="بندول">×</button></div>
+    <div id="dialog-content"></div>
+  </dialog>
+  <div id="toast" class="toast" role="status" hidden></div>
+  <noscript>د حساب لپاره په براوزر کې JavaScript فعال کړئ.</noscript>
+</body>
+</html>

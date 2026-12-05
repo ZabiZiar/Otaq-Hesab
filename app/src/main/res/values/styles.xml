@@ -1,0 +1,9 @@
+<resources>
+    <style name="RoomTheme" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#0C111A</item>
+        <item name="android:statusBarColor">#0C111A</item>
+        <item name="android:navigationBarColor">#101724</item>
+        <item name="android:colorAccent">#FFB78D</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+</resources>
