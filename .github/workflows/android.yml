@@ -30,13 +30,15 @@ jobs:
           node --check web/app.js
           node --check web/room.js
           node tests/web-calculations.js
-      - name: Install Android SDK packages
-        run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: platforms;android-35 build-tools;35.0.0
       - name: Build and verify APK
         run: |
           gradle --no-daemon :app:assembleDebug
           cp app/build/outputs/apk/debug/app-debug.apk Otaq-Hesab.apk
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose Otaq-Hesab.apk
+          "${ANDROID_SDK_ROOT:-$ANDROID_HOME}/build-tools/35.0.0/apksigner" verify --verbose Otaq-Hesab.apk
       - uses: actions/upload-artifact@v4
         with:
           name: Otaq-Hesab-APK
