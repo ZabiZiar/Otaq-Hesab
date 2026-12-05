@@ -20,6 +20,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 import ledger
+import accounts
 from ledger import UserError
 
 ROOT = Path(__file__).resolve().parent
@@ -29,7 +30,7 @@ PRIVATE_IPV4 = tuple(map(ipaddress.IPv4Network, ("10.0.0.0/8", "172.16.0.0/12", 
 SYNC_WAIT = 18
 CATEGORIES = ("food", "groceries", "rent", "utilities", "cleaning", "other")
 CATEGORY_LABELS = dict(zip(CATEGORIES, ("خواړه", "د کور سودا", "کرایه", "بلونه", "پاکوالی", "نور")))
-STATIC = {"/": "index.html", "/app.css": "app.css", "/app.js": "app.js", "/room.js": "room.js"}
+STATIC = {"/": "index.html", "/app.css": "app.css", "/app.js": "app.js", "/room.js": "room.js", "/details.js": "details.js", "/logo.svg": "logo.svg"}
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS members (
@@ -104,7 +105,7 @@ def valid_month(value):
 
 
 def load_state(db):
-    members = [dict(row) for row in db.execute("SELECT id, name FROM members ORDER BY id")]
+    members = [dict(row) for row in db.execute("SELECT id, name, active, photo, (pin IS NOT NULL) AS enrolled, (invite IS NOT NULL) AS invited FROM members ORDER BY active DESC, id")]
     expenses = [dict(row) for row in db.execute("SELECT * FROM expenses ORDER BY day DESC, id DESC")]
     shares = {}
     for row in db.execute("SELECT * FROM shares ORDER BY member"):
@@ -134,15 +135,16 @@ def store_expense(db, data, existing=None):
     if stamp and stamp[:10] != day:
         raise UserError("د لګښت نېټه او وخت یو شان کړئ.")
     participants = participant_ids(data)
+    quantity, unit = accounts.measurement(data)
     if existing is None:
         expense = db.execute(
-            "INSERT INTO expenses(title, amount, payer, category, day, stamp) VALUES(?, ?, ?, ?, ?, ?)",
-            (title, amount, payer, category, day, stamp),
+            "INSERT INTO expenses(title, amount, payer, category, day, stamp, quantity, unit) VALUES(?, ?, ?, ?, ?, ?, ?, ?)",
+            (title, amount, payer, category, day, stamp, quantity, unit),
         ).lastrowid
     else:
         cursor = db.execute(
-            "UPDATE expenses SET title=?, amount=?, payer=?, category=?, day=?, stamp=? WHERE id=?",
-            (title, amount, payer, category, day, stamp, existing),
+            "UPDATE expenses SET title=?, amount=?, payer=?, category=?, day=?, stamp=?, quantity=?, unit=? WHERE id=?",
+            (title, amount, payer, category, day, stamp, quantity, unit, existing),
         )
         if not cursor.rowcount:
             raise UserError("دغه لګښت نور په حساب کې نشته.")
@@ -211,6 +213,7 @@ class RoomHTTPServer(ThreadingHTTPServer):
         self.sync = Condition()
         self.epoch = secrets.token_hex(8)
         self.revision = 0
+        self.login_attempts = {}
         self.watch_slots = BoundedSemaphore(24)
         super().__init__(address, handler)
 
@@ -239,19 +242,24 @@ class RoomHTTPServer(ThreadingHTTPServer):
         with self.sync:
             with database(self.db_path) as db:
                 db.execute("BEGIN IMMEDIATE")
+                access = handler.access(db)
+                if not access:
+                    raise accounts.Denied("د اتاق کوډ ناسم دی.")
+                if operation:
+                    digest = hashlib.sha256(f"{access}:{digest}".encode()).hexdigest()
                 receipt = db.execute("SELECT digest FROM write_receipts WHERE operation=?", (operation,)).fetchone()
                 if receipt:
                     if receipt["digest"] != digest:
                         raise UserError("د هماغې ورکړې د خوندي کولو معلومات بدل شوي دي.")
                 else:
-                    handler.change(db, path, data)
+                    handler.change(db, path, data, access)
                     if operation:
                         db.execute("INSERT INTO write_receipts VALUES(?, ?)", (operation, digest))
                 value = load_state(db)
             if not receipt:
                 self.revision += 1
                 self.sync.notify_all()
-            return {**value, "version": self.version}
+            return {**value, "version": self.version, "me": access.member, "admin": access.admin}
 
     def server_bind(self):
         TCPServer.server_bind(self)
@@ -282,7 +290,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("Cache-Control", "no-store")
-        self.send_header("Content-Security-Policy", "default-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
+        self.send_header("Content-Security-Policy", "default-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'; img-src 'self' data: blob:")
         if filename:
             self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
         self.end_headers()
@@ -292,15 +300,31 @@ class Handler(BaseHTTPRequestHandler):
     def json_response(self, code, value):
         self.send_content(code, json.dumps(value, ensure_ascii=False).encode(), "application/json; charset=utf-8")
 
-    def authorized(self):
+    def allowed_gate(self):
         actual = self.headers.get("Authorization", "").encode()
-        expected = f"Bearer {self.server.room_code}".encode()
-        if hmac.compare_digest(actual, expected):
-            return True
-        if self.on_hotspot() and hmac.compare_digest(actual, f"Bearer {self.server.auto_token}".encode()):
-            return True
-        self.json_response(401, {"error": "د اتاق کوډ ناسم دی. له کوربه یې واخلئ."})
-        return False
+        code_ok = hmac.compare_digest(actual, f"Bearer {self.server.room_code}".encode())
+        auto_ok = self.on_hotspot() and hmac.compare_digest(actual, f"Bearer {self.server.auto_token}".encode())
+        return code_ok, auto_ok
+
+    def access(self, db):
+        code_ok, auto_ok = self.allowed_gate()
+        if not (code_ok or auto_ok):
+            return None
+        admin = (code_ok and self.client_address[0] == "127.0.0.1"
+                 and self.connection.getsockname()[0] == "127.0.0.1")
+        member = accounts.get_member(db, self.headers.get("X-Otaq-Member", ""))
+        return accounts.Access(admin, member)
+
+    def read_access(self, private=False):
+        with database(self.server.db_path) as db:
+            access = self.access(db)
+        if not access:
+            self.json_response(401, {"error": "د اتاق کوډ ناسم دی یا له Hotspot سره اړیکه پرې شوې."})
+            return None
+        if private and not access.admin and access.member is None:
+            self.json_response(403, {"error": "لومړی خپل شخصي حساب ته ننوځه."})
+            return None
+        return access
 
     def do_GET(self):
         url = urlsplit(self.path)
@@ -315,18 +339,27 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 self.json_response(404, {"error": "اتومات نښلېدل دلته فعال نه دي."})
             return
-        if url.path not in ("/api/state", "/api/export"):
+        if url.path not in ("/api/state", "/api/export", "/api/people"):
             self.json_response(404, {"error": "پاڼه پیدا نه شوه."})
             return
-        if not self.authorized():
+        access = self.read_access(private=url.path != "/api/people")
+        if access is None:
+            return
+        if url.path == "/api/people":
+            with database(self.server.db_path) as db:
+                people = [dict(row) for row in db.execute(
+                    "SELECT id, name, (pin IS NOT NULL) AS enrolled FROM members WHERE active=1 ORDER BY name")]
+            self.json_response(200, {"people": people, "me": access.member, "admin": access.admin, "room": self.server.room_id})
             return
         query = parse_qs(url.query)
         if url.path == "/api/state":
             state = self.server.current_state(query.get("since", [None])[0])
             if state is None:
                 self.send_content(204, b"", "application/json")
-            elif self.authorized():
-                self.json_response(200, state)
+            else:
+                fresh_access = self.read_access(private=True)
+                if fresh_access is not None:
+                    self.json_response(200, {**state, "me": fresh_access.member, "admin": fresh_access.admin})
             return
         month = query.get("month", [""])[0]
         if not valid_month(month):
@@ -340,7 +373,7 @@ class Handler(BaseHTTPRequestHandler):
             raise UserError("معلومات په سم ډول را ونه رسېدل.")
         try:
             length = int(self.headers.get("Content-Length", "0"))
-            if not 0 < length <= 16384:
+            if not 0 < length <= 40000:
                 raise ValueError()
             value = json.loads(self.rfile.read(length))
             if not isinstance(value, dict):
@@ -349,13 +382,53 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError, RecursionError):
             raise UserError("معلومات په سم ډول را ونه رسېدل.") from None
 
-    def change(self, db, path, data):
-        if path == "/api/members":
+    def change(self, db, path, data, access):
+        if path in ("/api/members", "/api/invite", "/api/archive"):
+            if not access.admin:
+                raise accounts.Denied("د ملګرو نوملړ یوازې کوربه بدلولای شي.")
+            if path == "/api/members":
+                name = required_text(data.get("name"), 35)
+                if db.execute("SELECT COUNT(*) FROM members WHERE active=1").fetchone()[0] >= 50:
+                    raise UserError("اتاق تر ۵۰ فعالو کسانو پورې غړي منلی شي.")
+                member = db.execute("INSERT INTO members(name) VALUES (?)", (name,)).lastrowid
+                accounts.set_invite(db, member, data.get("invite"))
+            else:
+                member = member_id(data.get("member"))
+                if path == "/api/invite":
+                    accounts.set_invite(db, member, data.get("invite"))
+                else:
+                    active = data.get("active")
+                    if type(active) is not bool:
+                        raise UserError("د ملګري حالت سم وټاکئ.")
+                    if active and db.execute("SELECT COUNT(*) FROM members WHERE active=1").fetchone()[0] >= 50:
+                        raise UserError("اتاق تر ۵۰ فعالو کسانو پورې غړي منلی شي.")
+                    if not db.execute("UPDATE members SET active=? WHERE id=?", (active, member)).rowcount:
+                        raise UserError("ملګری پیدا نه شو.")
+                    if not active:
+                        db.execute("DELETE FROM member_sessions WHERE member=?", (member,))
+            return
+
+        if path == "/api/profile":
+            if access.member is None:
+                raise accounts.Denied("لومړی خپل شخصي حساب ته ننوځه.")
             name = required_text(data.get("name"), 35)
-            if db.execute("SELECT COUNT(*) FROM members").fetchone()[0] >= 50:
-                raise UserError("اتاق تر ۵۰ کسانو پورې غړي منلی شي.")
-            db.execute("INSERT INTO members(name) VALUES (?)", (name,))
-        elif path == "/api/expenses":
+            if "photo" in data:
+                db.execute("UPDATE members SET name=?, photo=? WHERE id=?",
+                           (name, accounts.photo_value(data["photo"]), access.member))
+            else:
+                db.execute("UPDATE members SET name=? WHERE id=?", (name, access.member))
+            return
+
+        if path in accounts.PATH_ACTORS:
+            kind, actor = accounts.PATH_ACTORS[path]
+            if "id" in data:
+                accounts.check_owner(db, kind, member_id(data["id"]), access)
+            elif access.member is None:
+                raise accounts.Denied("لومړی خپل شخصي حساب ته ننوځه.")
+            if actor and data.get(actor) != access.member:
+                raise accounts.Denied("د بل ملګري په نوم ثبت نه شې کولای.")
+
+        if path == "/api/expenses":
             existing = None if "id" not in data else member_id(data["id"])
             store_expense(db, data, existing)
         elif path == "/api/payments":
@@ -366,10 +439,12 @@ class Handler(BaseHTTPRequestHandler):
             month = data.get("month")
             if not valid_month(month):
                 raise UserError("د تصفیې میاشت وټاکئ.")
-            db.execute(
-                "INSERT INTO payments(sender, receiver, amount, day, month) VALUES(?, ?, ?, ?, ?)",
-                (sender, receiver, amount_value(data.get("amount")), day_value(data.get("day")), month),
-            )
+            values = (sender, receiver, amount_value(data.get("amount")), day_value(data.get("day")), month)
+            if "id" in data:
+                db.execute("UPDATE payments SET sender=?, receiver=?, amount=?, day=?, month=? WHERE id=?",
+                           (*values, member_id(data["id"])))
+            else:
+                db.execute("INSERT INTO payments(sender, receiver, amount, day, month) VALUES(?, ?, ?, ?, ?)", values)
         elif path == "/api/absences":
             ledger.save_absence(
                 db, member_id(data.get("member")), ledger.stamp_value(data.get("departed")),
@@ -382,9 +457,9 @@ class Handler(BaseHTTPRequestHandler):
                 amount_value(data.get("amount")), ledger.stamp_value(data.get("stamp")), participant_ids(data),
             )
             if "id" in data:
-                ledger.edit_bill(db, member_id(data["id"]), *values)
+                ledger.edit_bill(db, member_id(data["id"]), *values, measurement=accounts.measurement(data))
             else:
-                ledger.add_bill(db, *values)
+                ledger.add_bill(db, *values, owner=access.member, measurement=accounts.measurement(data))
         elif path == "/api/vendor-payments":
             month = data.get("month")
             if not valid_month(month):
@@ -393,34 +468,63 @@ class Handler(BaseHTTPRequestHandler):
                 db, required_text(data.get("vendor"), 50), member_id(data.get("payer")),
                 amount_value(data.get("amount")), day_value(data.get("day")), month,
                 member_id(data["bill"]) if "bill" in data else None,
+                existing=member_id(data["id"]) if "id" in data else None,
             )
         elif path == "/api/remove":
-            tables = {"expense": "expenses", "payment": "payments", "absence": "absences",
-                      "bill": "vendor_bills", "vendor-payment": "vendor_payments"}
+            tables = accounts.OWNERS
             kind = data.get("kind")
             if not isinstance(kind, str) or kind not in tables:
                 raise UserError("د حساب توکی وټاکئ.")
             entry = member_id(data.get("id"))
+            accounts.check_owner(db, kind, entry, access)
             if kind == "bill" and db.execute("SELECT 1 FROM vendor_allocations WHERE bill=?", (entry,)).fetchone():
                 raise UserError("په دې بل کې ورکړې شته. د بل تر ړنګولو مخکې یې ورکړې وګورئ.")
-            cursor = db.execute(f"DELETE FROM {tables[kind]} WHERE id=?", (entry,))
+            cursor = db.execute(f"DELETE FROM {tables[kind][0]} WHERE id=?", (entry,))
             if not cursor.rowcount:
                 raise UserError("دغه توکی نور په حساب کې نشته.")
+
+    def sign_in(self, data):
+        import time
+        member = member_id(data.get("member"))
+        now = time.monotonic()
+        key = self.client_address[0]
+        with self.server.sync:
+            attempts = self.server.login_attempts
+            for address in list(attempts):
+                if attempts[address][-1] < now - 60:
+                    del attempts[address]
+            recent = [stamp for stamp in attempts.get(key, []) if stamp >= now - 60]
+            if len(recent) >= 12:
+                self.json_response(429, {"error": "ډېرې هڅې وشوې. یوه دقیقه وروسته بیا هڅه وکړه."})
+                return
+            attempts[key] = [*recent, now]
+            with database(self.server.db_path) as db:
+                token = accounts.sign_in(db, member, data)
+            if "newPin" in data:
+                self.server.revision += 1
+                self.server.sync.notify_all()
+        self.json_response(200, {"token": token, "room": self.server.room_id})
 
     def do_POST(self):
         path = urlsplit(self.path).path
         if path not in ("/api/members", "/api/expenses", "/api/payments", "/api/remove",
-                        "/api/absences", "/api/vendor-bills", "/api/vendor-payments"):
+                        "/api/absences", "/api/vendor-bills", "/api/vendor-payments", "/api/profile",
+                        "/api/sign-in", "/api/invite", "/api/archive"):
             self.json_response(404, {"error": "پاڼه پیدا نه شوه."})
             return
-        if not self.authorized():
+        if self.read_access() is None:
             return
         try:
             data = self.read_json()
+            if path == "/api/sign-in":
+                self.sign_in(data)
+                return
             operation = self.headers.get("X-Otaq-Operation")
             if operation and not re.fullmatch("[0-9a-f]{32}", operation):
                 raise UserError("د ثبت پېژند ناسم دی.")
             state = self.server.save_change(self, path, data, operation)
+        except accounts.Denied as error:
+            self.json_response(403, {"error": str(error)})
         except UserError as error:
             self.json_response(400, {"error": str(error)})
         except sqlite3.IntegrityError:
@@ -470,6 +574,7 @@ def create_server(data_dir, port=PORT):
         db.execute("PRAGMA journal_mode = WAL")
         db.executescript(SCHEMA)
         ledger.migrate(db)
+        accounts.migrate(db)
         db.execute("INSERT OR IGNORE INTO room_identity VALUES(1, ?)", (secrets.token_hex(16),))
         room_id = db.execute("SELECT token FROM room_identity WHERE id=1").fetchone()[0]
     server = RoomHTTPServer(("0.0.0.0", port), Handler)

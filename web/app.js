@@ -113,6 +113,7 @@ function reportStatus(connected) {
 
 async function request(path, data, { signal, operation } = {}) {
   const headers = { Authorization: `Bearer ${code}` };
+  if (memberToken) headers["X-Otaq-Member"] = memberToken;
   const deadline = new AbortController();
   const abort = () => deadline.abort();
   signal?.addEventListener("abort", abort, { once: true });
@@ -163,6 +164,10 @@ function showGate(message = "") {
   $("#content").replaceChildren();
   $("#shell").hidden = true;
   $("#gate").hidden = false;
+  $("#login").hidden = false;
+  $("#choose-account").hidden = true;
+  $("#gate-hint").textContent = "";
+  memberToken = "";
   $("#code").value = "";
   $("#login-error").textContent = message;
   $("#code").focus();
@@ -176,6 +181,31 @@ async function login(attempt, automatic = false) {
   code = sessionToken;
   nativeAuto = automatic;
   try {
+    const access = await request("/api/people");
+    if (attemptRevision !== revision) return;
+    roomId = access.room;
+    accountPeople = access.people;
+    memberToken = readPreference("otaq-member-" + roomId);
+    const verified = memberToken ? await request("/api/people") : access;
+    if (attemptRevision !== revision) return;
+    if (memberToken && !verified.me) {
+      memberToken = "";
+      setPreference("otaq-member-" + roomId, "");
+    }
+    document.documentElement.classList.toggle("native-auto", automatic);
+    authenticatedCode = sessionToken;
+    session(automatic ? "" : code);
+    if (!verified.admin && !verified.me) {
+      active = false;
+      state = emptyState();
+      $("#shell").hidden = true;
+      $("#gate").hidden = false;
+      $("#login").hidden = true;
+      $("#choose-account").hidden = false;
+      $("#gate-hint").textContent = "له اتاق سره نښتی · خپل نوم او شخصي کوډ وکاروه.";
+      choosePerson();
+      return;
+    }
     const result = await request("/api/state");
     if (attemptRevision !== revision) return;
     state = result;
@@ -213,6 +243,11 @@ async function refresh() {
     }
   } catch (error) {
     delay = 1800;
+    if (error.status === 403 && previous === revision) {
+      setPreference("otaq-member-" + roomId, "");
+      memberToken = "";
+      await login(code, nativeAuto);
+    }
     if (error.status === 401 && previous === revision) {
       if (!nativeAuto) showGate(error.message);
       else {
@@ -230,7 +265,7 @@ async function refresh() {
 
 if (typeof window !== "undefined") {
   window.otaqNativeJoin = (token, automatic) => {
-    if (loginInFlight === token || (active && authenticatedCode === token && nativeAuto === automatic)) return;
+    if (loginInFlight === token || (authenticatedCode === token && nativeAuto === automatic)) return;
     if (saving) {
       setTimeout(() => window.otaqNativeJoin(token, automatic), 400);
       return;
@@ -253,29 +288,19 @@ const viewHeading = (title, action, detail = "") => `<header class="view-head"><
 
 function expenseRows(expenses, manage = false) {
   if (!expenses.length) return empty("په دې میاشت کې لا کوم لګښت نشته.");
-  return expenses.map((item) => {
-    const [label, icon] = categories[item.category];
-    const participants = item.shares.map((share) => `${nameFor(share.member)}: ${numeric(share.amount)} ؋`).join("، ");
-    return `<div class="entry">
-      <div class="entry-label"><span class="entry-icon ${item.category}" aria-hidden="true">${icon}</span>
-      <div><strong><bdi>${esc(item.title)}</bdi></strong><small class="muted">${shownName(item.payer)} · ${label} · ${item.stamp ? timeLabel(item.stamp) : dateLabel(item.day)}</small>
-      ${manage ? `<small class="muted">وېش — <bdi>${esc(participants)}</bdi></small>
-      <small class="muted">په دې لګښت کې شامل نه وو — ${state.members.filter((person) => !item.shares.some((share) => share.member === person.id)).map((person) => shownName(person.id)).join("، ") || "—"}</small>` : ""}</div></div>
-      <div class="entry-end"><span class="amount">${money(item.amount)}</span>
-      ${manage ? `<button class="icon-button" data-action="expense" data-id="${item.id}" aria-label="لګښت سمول">✎</button>` : ""}</div>
-    </div>`;
+  return expenses.map(item => {
+    const measurement = item.quantity ? ` · ${esc(item.quantity)} ${esc(item.unit)}` : "";
+    const shares = manage ? ` · ${item.shares.length} برخه اخیستونکي` : "";
+    return detailRow(item, "expense", `${shownName(item.payer)} · ${categories[item.category][0]}${measurement}${shares}`);
   }).join("");
 }
 
-function categoryBars(expenses, total) {
-  const grouped = {};
-  for (const item of expenses) grouped[item.category] = (grouped[item.category] || 0) + item.amount;
-  const rows = Object.entries(grouped).sort((a, b) => b[1] - a[1]);
-  if (!rows.length) return empty("د لګښت له ثبتېدو سره به وېش دلته ښکاره شي.");
-  return `<div class="breakdown">${rows.map(([category, value]) => `<div class="bar-item">
-    <div class="bar-label"><span>${categories[category][0]}</span><b>${money(value)}</b></div>
-    <progress max="${total}" value="${value}" aria-label="${categories[category][0]}"></progress>
-  </div>`).join("")}</div>`;
+function categoryBars(expenses) {
+  const grouped = new Map();
+  for (const item of expenses) grouped.set(item.category, (grouped.get(item.category) || 0) + item.amount);
+  return [...grouped.entries()].sort((a, b) => b[1] - a[1]).map(([key, amount]) => ({
+    label: categories[key][0], amount, attrs: `data-action="category" data-category="${key}"`,
+  }));
 }
 
 function dashboard(month, totals) {
@@ -289,39 +314,48 @@ function dashboard(month, totals) {
     <div class="hero-art" aria-hidden="true"><span class="orbit"></span><span class="receipt"><b>AFN</b><i></i><i></i><i></i><i></i></span></div>
   </section>
   <div class="metrics">
-    <div class="metric"><span class="glyph" aria-hidden="true">◉</span><div><small>ملګري</small><strong class="number">${state.members.length}</strong></div></div>
-    <div class="metric"><span class="glyph" aria-hidden="true">▤</span><div><small>ثبت شوي لګښتونه</small><strong class="number">${month.expenses.length + month.bills.length}</strong></div></div>
-    <div class="metric"><span class="glyph" aria-hidden="true">⇄</span><div><small>پاتې تصفیه</small><strong>${money(pending)}</strong></div></div>
-    <div class="metric"><span class="glyph" aria-hidden="true">⌂</span><div><small>دوکانونو ته پاتې</small><strong>${money(vendorDebt)}</strong></div></div>
+    ${[["members", "◉", state.members.filter(member => member.active).length],
+        ["expenses", "▤", month.expenses.length + month.bills.length],
+        ["settle", "⇄", money(pending)], ["vendors", "⌂", money(vendorDebt)]].map(([key, icon, value]) =>
+          `<button class="metric" data-view="${key}"><span class="glyph" aria-hidden="true">${icon}</span><span><small>${topic[key][0]}</small>
+          <strong>${value}</strong></span><span class="metric-arrow" aria-hidden="true">‹</span></button>`).join("")}
   </div>
-  ${state.members.length ? "" : panel("نوی اتاق", '<p class="muted">لومړی د اتاق د ملګرو نومونه ثبت کړئ. وروسته د هر لګښت پر وخت ورکوونکی او برخه اخیستونکي وټاکئ.</p>', '<button class="primary" data-action="member">＋ ملګری زیاتول</button>')}
+  ${!state.members.length && state.admin ? panel("نوی اتاق", '<p class="muted">لومړی د اتاق د ملګرو نومونه ثبت او بلنه ورکړه.</p>', '<button class="primary" data-action="member">＋ ملګری زیاتول</button>') : ""}
   <div class="dashboard-grid">
     ${panel("وروستي لګښتونه", expenseRows(month.expenses.slice(0, 5)), '<button class="link" data-action="expenses">ټول لګښتونه ←</button>')}
-    ${panel("لګښتونه د ډول له مخې", categoryBars([...month.expenses, ...billed], total))}
-  </div>`;
+    ${chart("لګښتونه د ډول له مخې", categoryBars([...month.expenses, ...billed]))}
+  </div>
+  ${chart("د اتاق د میاشتې حساب", [
+    {label: "ټول لګښت", amount: total, attrs: 'data-action="expenses"'},
+    {label: "خپلمنځي پاتې تصفیه", amount: pending, attrs: 'data-view="settle"'},
+    {label: "دوکانونو ته پاتې", amount: vendorDebt, attrs: 'data-view="vendors"'},
+  ])}`;
 }
 
 function memberCards(totals) {
-  const cards = totals.map((member) => `<article class="member-card">
-    <div class="entry-label"><span class="avatar" aria-hidden="true">${esc([...nameFor(member.id)][0])}</span><strong>${shownName(member.id)}</strong></div>
-    <dl><div><dt>لګښت یې ورکړی</dt><dd>${money(member.paid)}</dd></div><div><dt>خپله برخه</dt><dd>${money(member.share)}</dd></div></dl>
-    <strong class="${member.net > 0 ? "credit" : member.net < 0 ? "debt" : "muted"}">${member.net > 0 ? "اخلي " : member.net < 0 ? "ورکوي " : "حساب برابر دی"}${member.net ? money(Math.abs(member.net)) : ""}</strong>
-  </article>`).join("");
-  return viewHeading("د اتاق ملګري", '<button class="primary" data-action="member">＋ ملګری زیاتول</button>') +
-    (cards ? `<div class="members-grid">${cards}</div>` : empty("تر اوسه ملګري نه دي ثبت شوي."));
+  const makeCards = (present) => totals.filter(row => Boolean(state.members.find(item => item.id === row.id).active) === present)
+    .map(member => {
+      const person = state.members.find(item => item.id === member.id);
+      return `<button type="button" class="member-card member-link" data-action="member-profile" data-id="${member.id}">
+        <span class="entry-label">${avatar(person)}<strong>${shownName(member.id)}</strong><span aria-hidden="true">‹</span></span>
+        <span class="member-values"><span>لګښت یې ورکړی <b>${money(member.paid)}</b></span><span>خپله برخه <b>${money(member.share)}</b></span></span>
+        <strong class="${member.net > 0 ? "credit" : member.net < 0 ? "debt" : "muted"}">${creditLabel(member.net)} ${member.net ? money(Math.abs(member.net)) : ""}</strong>
+      </button>`;
+    }).join("");
+  const current = makeCards(true), former = makeCards(false);
+  return viewHeading("د اتاق ملګري", state.admin ? '<button class="primary" data-action="member">＋ ملګری زیاتول</button>' : "", topic.members[1]) +
+    (current ? `<div class="members-grid">${current}</div>` : empty("فعال ملګري لا نه دي ثبت شوي.")) +
+    (former ? `<h2 class="subsection-title">پخواني ملګري</h2><div class="members-grid">${former}</div>` : "");
 }
 
 function settleView(month, totals) {
   const suggestions = suggestedTransfers(totals);
   const transfers = suggestions.map((item) => `<div class="transfer">
     <div class="transfer-info"><strong>${shownName(item.sender)} دې ${shownName(item.receiver)} ته ورکړي</strong><span class="amount">${money(item.amount)}</span></div>
-    <button class="ghost" data-action="payment" data-sender="${item.sender}" data-receiver="${item.receiver}" data-amount="${item.amount}">ورکړه ثبتول</button>
+    ${item.sender === state.me ? `<button class="ghost" data-action="payment" data-receiver="${item.receiver}" data-amount="${item.amount}">ورکړه ثبتول</button>` : ""}
   </div>`).join("");
-  const payments = month.payments.map((item) => `<div class="entry">
-    <div class="entry-label"><span class="entry-icon payment" aria-hidden="true">⇄</span><div><strong>${shownName(item.sender)}، ${shownName(item.receiver)} ته ورکړل</strong><small class="muted">${dateLabel(item.day)}</small></div></div>
-    <div class="entry-end"><span class="amount">${money(item.amount)}</span><button class="icon-button" data-action="remove-payment" data-id="${item.id}" aria-label="ورکړه ړنګول">×</button></div>
-  </div>`).join("");
-  return viewHeading("د حساب تصفیه", '<button class="primary" data-action="payment">＋ ورکړه ثبتول</button>', "وګورئ چې په ټاکلې میاشت کې څوک چا ته څومره افغانۍ ورکوي.") +
+  const payments = month.payments.map(item => detailRow(item, "payment", `${shownName(item.sender)}، ${shownName(item.receiver)} ته`)).join("");
+  return viewHeading("د حساب تصفیه", '<button class="primary" data-action="payment">＋ خپله ورکړه ثبتول</button>', topic.settle[1]) +
     panel("وړاندیز شوې ورکړې", transfers ? `<div class="settlement-list">${transfers}</div>` : empty("د دې میاشتې پاتې حساب صفر دی.")) +
     panel("ثبت شوې ورکړې", payments || empty("د دې میاشتې لپاره لا کومه ورکړه نه ده ثبت شوې."));
 }
@@ -335,14 +369,15 @@ function render(preserveFocus = false) {
   const totals = balances(month);
   const views = {
     dashboard: () => dashboard(month, totals),
-    expenses: () => viewHeading("د میاشتې لګښتونه", '<button class="ghost" data-action="export">⬇ CSV ښکته کول</button>') +
-      `<div class="panel">${expenseRows(month.expenses, true)}</div>`,
+    expenses: () => expenseList(month),
     members: () => memberCards(totals),
+    profile: () => memberProfile(month, totals),
     settle: () => settleView(month, totals),
     vendors: () => vendorView(month),
     attendance: () => attendanceView(),
   };
   root.innerHTML = views[view]();
+  $("#account").textContent = state.me ? nameFor(state.me) : "زما حساب";
   if (index >= 0) {
     const candidate = root.querySelectorAll("button")[index];
     if (candidate?.dataset.action === focused.dataset.action && candidate?.dataset.id === focused.dataset.id) {
@@ -356,6 +391,7 @@ function render(preserveFocus = false) {
 }
 
 function navigate(next) {
+  if (next === "expenses") categoryFilter = "";
   view = next;
   render();
   window.scrollTo(0, 0);
@@ -414,18 +450,13 @@ async function save(path, data, message) {
 }
 
 function memberForm() {
-  showDialog("ملګری زیاتول", `<form>${field("د ملګري نوم", '<input name="name" maxlength="35" placeholder="لکه احمد" autofocus required>')}${formTail("نوم ثبتول")}</form>`,
-    (data) => save("/api/members", { name: data.get("name") }, "ملګری ثبت شو."));
+  if (state.admin) invitationForm();
 }
 
 function expenseForm(id) {
-  if (!state.members.length) {
-    notify("لومړی د اتاق یو ملګری ثبت کړئ.");
-    memberForm();
-    return;
-  }
-  const item = state.expenses.find((expense) => expense.id === id);
-  const payer = item?.payer ?? (state.members.length === 1 ? state.members[0].id : null);
+  if (!requireMember()) return;
+  const item = state.expenses.find(expense => expense.id === id);
+  if (item && item.payer !== state.me) return;
   const choices = Object.entries(categories).filter(([key]) => key !== "bakery").map(([key, [label]]) =>
     `<option value="${key}" ${key === item?.category ? "selected" : ""}>${label}</option>`).join("");
   const oldDayWithoutTime = item && !item.stamp;
@@ -434,7 +465,8 @@ function expenseForm(id) {
   showDialog(item ? "لګښت سمول" : "نوی لګښت", `<form ${item ? 'data-manual="true"' : ""}>
     ${field("د لګښت نوم", `<input name="title" maxlength="100" placeholder="لکه د ماښام ډوډۍ" value="${esc(item?.title || "")}" autofocus required>`)}
     <div class="form-row">${amountField(item ? item.amount / 100 : "")}${timestampField("نېټه او وخت", "stamp", stamp)}</div>
-    <div class="form-row">${field("چا پیسې ورکړې؟", `<select name="payer" required>${options(payer)}</select>`)}${field("د لګښت ډول", `<select name="category">${choices}</select>`)}</div>
+    <div class="form-row">${field("ورکوونکی", `<input value="${esc(nameFor(state.me))}" readonly>`)}${field("د لګښت ډول", `<select name="category">${choices}</select>`)}</div>
+    ${measureFields(item)}
     ${attendanceChips(stamp, selected)}
     ${oldDayWithoutTime ? '<p class="form-hint">په پخواني ثبت کې یوازې نېټه شته. که دقیق وخت درمعلوم وي، د وخت ځای بدل کړئ.</p>' : ""}
     ${formTail("خوندي کول")}
@@ -445,7 +477,7 @@ function expenseForm(id) {
       const time = data.get("stamp");
       const record = {
         title: data.get("title"), amount: amountInput(data.get("amount")),
-        day: time.slice(0, 10), stamp: oldDayWithoutTime && time === stamp ? null : time, payer: Number(data.get("payer")),
+        day: time.slice(0, 10), stamp: oldDayWithoutTime && time === stamp ? null : time, payer: state.me, ...measureData(data),
         category: data.get("category"), participants,
       };
       if (item) record.id = item.id;
@@ -454,21 +486,20 @@ function expenseForm(id) {
 }
 
 function paymentForm(details) {
-  if (state.members.length < 2) {
-    notify("د ورکړې لپاره دوه ملګري ثبت کړئ.");
-    memberForm();
-    return;
-  }
-  const month = monthInput.value;
-  showDialog("ورکړه ثبتول", `<form>
-    <p class="form-hint">دا ورکړه د <bdi dir="ltr">${esc(month)}</bdi> د حساب لپاره ثبتېږي. د ورکړې اصلي نېټه ولیکئ.</p>
-    <div class="form-row">${field("ورکوونکی", `<select name="sender" required>${options(Number(details.sender))}</select>`)}${field("اخیستونکی", `<select name="receiver" required>${options(Number(details.receiver))}</select>`)}</div>
-    <div class="form-row">${amountField(details.amount ? Number(details.amount) / 100 : "")}${dateField(now())}</div>
+  if (!requireMember()) return;
+  const item = state.payments.find(record => record.id === Number(details.id));
+  if (item && item.sender !== state.me) return;
+  const month = item?.month || monthInput.value;
+  showDialog(item ? "ورکړه سمول" : "خپله ورکړه ثبتول", `<form>
+    <p class="form-hint">دا ورکړه د <bdi dir="ltr">${esc(month)}</bdi> د حساب لپاره ثبتېږي.</p>
+    <div class="form-row">${field("ورکوونکی", `<input value="${esc(nameFor(state.me))}" readonly>`)}${field("اخیستونکی", `<select name="receiver" required>${options(item?.receiver ?? Number(details.receiver))}</select>`)}</div>
+    <div class="form-row">${amountField((item?.amount || Number(details.amount) || 0) / 100 || "")}${dateField(item?.day || now())}</div>
     ${formTail("ورکړه خوندي کول")}</form>`, (data) => {
-      const sender = Number(data.get("sender"));
       const receiver = Number(data.get("receiver"));
-      if (sender === receiver) throw new Error("ورکوونکی او اخیستونکی باید دوه بېل کسان وي.");
-    return save("/api/payments", { sender, receiver, amount: amountInput(data.get("amount")), day: data.get("day"), month }, "ورکړه ثبت شوه.");
+      if (state.me === receiver) throw new Error("ورکوونکی او اخیستونکی باید دوه بېل کسان وي.");
+      const record = { sender: state.me, receiver, amount: amountInput(data.get("amount")), day: data.get("day"), month };
+      if (item) record.id = item.id;
+      return save("/api/payments", record, "ورکړه ثبت شوه.");
     });
 }
 
@@ -571,6 +602,27 @@ document.addEventListener("click", (event) => {
   const data = button.dataset;
   if (data.view) navigate(data.view);
   if (data.action === "expenses") navigate("expenses");
+  if (data.action === "category") {
+    categoryFilter = data.category;
+    view = "expenses";
+    render();
+    window.scrollTo(0, 0);
+  }
+  if (data.action === "record") detailsFor(data.kind, Number(data.id));
+  if (data.action === "member-profile") { profileId = Number(data.id); navigate("profile"); }
+  if (data.action === "profile-edit") profileForm();
+  if (data.action === "open-my-profile") { dialog.close(); profileId = state.me; navigate("profile"); }
+  if (data.action === "invite") {
+    const person = state.members.find(item => item.id === Number(data.id));
+    if (state.admin && person) invitationForm(person);
+  }
+  if (data.action === "archive") {
+    const person = state.members.find(item => item.id === Number(data.id));
+    if (state.admin && person) archiveForm(person);
+  }
+  if (data.action === "my-account") accountMenu();
+  if (data.action === "switch-account") selectAccount().catch(error => notify(error.message));
+  if (data.action === "sign-out-person") signOutPerson();
   if (data.action === "expense") expenseForm(Number(data.id));
   if (data.action === "member") memberForm();
   if (data.action === "payment") paymentForm(data);
@@ -582,6 +634,8 @@ document.addEventListener("click", (event) => {
   if (data.action === "return") absenceForm(Number(data.id), true);
   if (data.action === "bill") billForm(Number(data.id));
   if (data.action === "vendor-pay") vendorPaymentForm(data);
+  if (data.action === "vendor-info") showDialog(data.title,
+    `<p class="form-hint">${esc(data.help)}</p><p class="vendor-detail-total">${money(Number(data.amount))}</p>`);
   if (data.action === "remove-absence") removeForm("absence", Number(data.id));
   if (data.action === "remove-bill") removeForm("bill", Number(data.id));
   if (data.action === "remove-vendor-payment") removeForm("vendor-payment", Number(data.id));
@@ -591,10 +645,15 @@ dialog.addEventListener("change", (event) => {
   if (input.name === "participants") input.form.dataset.manual = "true";
   if (input.name === "stamp" && input.form.querySelector("[data-participants]")) syncAttendance(input.form);
 });
+if (typeof window !== "undefined") {
+  appearance(readPreference("otaq-theme"));
+  $("#theme").addEventListener("change", event => appearance(event.target.value));
+  $("#choose-account").addEventListener("click", () => selectAccount().catch(error => notify(error.message)));
+}
 $("#add-expense").addEventListener("click", () => expenseForm());
 $("#share").addEventListener("click", shareRoom);
 $("#mobile-share").addEventListener("click", shareRoom);
-$("#logout").addEventListener("click", () => showGate());
+$("#logout").addEventListener("click", () => { setPreference("otaq-member-" + roomId, ""); showGate(); });
 $("#close-dialog").addEventListener("click", () => dialog.close());
 monthInput.addEventListener("change", () => {
   if (!monthInput.value) monthInput.value = now().slice(0, 7);

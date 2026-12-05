@@ -25,7 +25,7 @@ function awayAt(member, stamp) {
 }
 
 function attendanceChips(stamp, selected) {
-  const people = state.members.map((member) => {
+  const people = state.members.filter(member => member.active !== 0 || selected?.has(member.id)).map((member) => {
     const away = awayAt(member.id, stamp);
     return `<label class="${away ? "away-chip" : ""}">
       <input type="checkbox" name="participants" value="${member.id}" ${(selected ? selected.has(member.id) : !away) ? "checked" : ""}>
@@ -56,15 +56,9 @@ function attendanceView() {
   const count = state.members.filter((member) => awayAt(member.id, stamp)).length;
   const rows = state.absences.map((item) => {
     const active = item.departed <= stamp && (!item.returned || item.returned > stamp);
-    return `<div class="entry">
-      <div class="entry-label"><span class="entry-icon ${active ? "food" : "payment"}" aria-hidden="true">⌂</span>
-      <div><strong>${shownName(item.member)}${active ? ' <small class="debt">له اتاقه بهر</small>' : ""}</strong>
-      <small class="muted">تګ ${timeLabel(item.departed)}</small>
-      <small class="muted">راتګ ${item.returned ? timeLabel(item.returned) : "لا نه دی ثبت شوی"}</small></div></div>
-      <div class="entry-end">
-        ${!item.returned ? `<button class="ghost" data-action="return" data-id="${item.id}">راتګ</button>` : ""}
-        <button class="icon-button" data-action="absence" data-id="${item.id}" aria-label="د تګ او راتګ وخت سمول">✎</button>
-      </div>
+    return `<div class="record-group">${detailRow(item, "absence", `${shownName(item.member)}${active ? " · له اتاقه بهر" : ""}`)}
+      ${!item.returned && item.member === state.me ? `<button class="ghost" data-action="return" data-id="${item.id}">راتګ ثبتول</button>` : ""}
+      ${item.returned ? `<small class="muted">راتګ ${timeLabel(item.returned)}</small>` : ""}
     </div>`;
   }).join("");
   return viewHeading("تګ او راتګ", '<button class="primary" data-action="absence">＋ تګ ثبتول</button>',
@@ -73,14 +67,11 @@ function attendanceView() {
 }
 
 function absenceForm(id, comingBack = false) {
-  if (!state.members.length) {
-    notify("لومړی د اتاق ملګری ثبت کړئ.");
-    memberForm();
-    return;
-  }
-  const item = state.absences.find((record) => record.id === id);
+  if (!requireMember()) return;
+  const item = state.absences.find(record => record.id === id);
+  if (item && item.member !== state.me) return;
   showDialog(comingBack ? "بېرته راتګ" : item ? "د تګ او راتګ وخت سمول" : "له اتاقه تګ", `<form>
-    ${field("ملګری", `<select name="member" required>${options(item?.member)}</select>`)}
+    ${field("ملګری", `<input value="${esc(nameFor(state.me))}" readonly>`)}
     <div class="form-row">
       ${timestampField("د تګ نېټه او وخت", "departed", item?.departed || localStamp())}
       ${timestampField("د راتګ نېټه او وخت", "returned", item?.returned || (comingBack ? localStamp() : ""), comingBack)}
@@ -88,7 +79,7 @@ function absenceForm(id, comingBack = false) {
     <p class="form-hint">که ملګری لا نه وي راغلی، د راتګ ځای تش پرېږدئ. وختونه د اتاق په محلي وخت ولیکئ.</p>
     ${formTail("خوندي کول")}${item ? `<button class="danger-button" type="button" data-action="remove-absence" data-id="${item.id}">ثبت ړنګول</button>` : ""}
     </form>`, (data) => {
-    const record = { member: Number(data.get("member")), departed: data.get("departed"), returned: data.get("returned") };
+    const record = { member: state.me, departed: data.get("departed"), returned: data.get("returned") };
     if (item) record.id = item.id;
     return save("/api/absences", record, "د تګ او راتګ ثبت خوندي شو.");
   });
@@ -158,21 +149,16 @@ function vendorView(month) {
         <td class="${difference > 0 ? "debt" : difference < 0 ? "credit" : ""}">
         ${money(Math.abs(difference))}${difference < 0 ? " زیاتې" : ""}</td></tr>`;
     }).join("");
-    const bills = group.bills.map((bill) => `<div class="entry">
-      <div class="entry-label"><span class="entry-icon food" aria-hidden="true">▤</span>
-      <div><strong><bdi>${esc(bill.title)}</bdi></strong><small class="muted">${timeLabel(bill.stamp)} · ${bill.shares.map((share) => shownName(share.member)).join("، ")}</small></div></div>
-      <div class="entry-end"><div><span class="amount">${money(bill.amount)}</span><small class="subtle vendor-date">پاتې ${money(bill.amount - bill.paid)}</small></div>
-      ${bill.paid < bill.amount ? `<button class="ghost" data-action="vendor-pay" data-bill="${bill.id}" data-vendor="${esc(group.name)}" aria-label="د دې بل ورکړه ثبتول">＋</button>` : ""}
-      ${bill.paid === 0 ? `<button class="icon-button" data-action="bill" data-id="${bill.id}" aria-label="بل سمول">✎</button>` : ""}</div></div>`).join("");
-    const payments = group.payments.map((payment) => `<div class="entry">
-      <div class="entry-label"><span class="entry-icon payment" aria-hidden="true">⇄</span>
-      <div><strong>${shownName(payment.payer)} دوکان ته ورکړل</strong><small class="muted">${dateLabel(payment.day)}</small></div></div>
-      <div class="entry-end"><span class="amount">${money(payment.amount)}</span>
-      <button class="icon-button" data-action="remove-vendor-payment" data-id="${payment.id}" aria-label="ورکړه ړنګول">×</button></div></div>`).join("");
+    const bills = group.bills.map(bill => `<div class="record-group">
+      ${detailRow(bill, "bill", `پاتې ${money(bill.amount - bill.paid)}`)}
+      ${bill.paid < bill.amount ? `<button class="ghost" data-action="vendor-pay" data-bill="${bill.id}" data-vendor="${esc(group.name)}">د بل ورکړه</button>` : ""}
+    </div>`).join("");
+    const payments = group.payments.map(payment => detailRow(payment, "vendor-payment", shownName(payment.payer))).join("");
     return panel(`<bdi>${esc(group.name)}</bdi>`, `<div class="vendor-totals">
-      <div><small>ټول بلونه</small><strong>${money(group.total)}</strong></div>
-      <div><small>دوکان ته ورکړل شوې</small><strong class="credit">${money(group.paid)}</strong></div>
-      <div><small>دوکان ته پاتې</small><strong class="debt">${money(remaining)}</strong></div>
+      ${[["ټول بلونه", group.total, "ټول ثبت شوي بلونه چې په دې میاشت کې د دې دوکان په حساب کې دي."],
+        ["دوکان ته ورکړل شوې", group.paid, "هغه پیسې چې ملګرو رښتیا دوکان ته ورکړې دي."],
+        ["دوکان ته پاتې", remaining, topic.vendors[1]]].map(([title, amount, help]) => `<button class="ghost" data-action="vendor-info"
+          data-title="${title}" data-help="${help}" data-amount="${amount}"><small>${title}</small><strong>${money(amount)}</strong></button>`).join("")}
       </div>
       <div class="table-wrap"><table class="vendor-table"><thead><tr><th>ملګری</th><th>خپله برخه</th><th>دوکان ته یې ورکړې</th><th>د خپلې برخې توپیر</th></tr></thead>
       <tbody>${people}</tbody></table></div>
@@ -181,36 +167,35 @@ function vendorView(month) {
       remaining ? `<button class="ghost" data-action="vendor-pay" data-vendor="${esc(group.name)}">＋ دوکان ته ورکړه</button>` : "");
   }).join("");
   return viewHeading("د نانوایۍ او دوکان حساب", '<button class="primary" data-action="bill">＋ نوی بل</button>',
-    "د نانوایۍ یا دوکان بل ثبت کړئ. دا پاڼه ښيي چې دوکاندار ته چا څومره ورکړي او څومره پور پاتې دی.") +
+    topic.vendors[1]) +
     (groups || panel("د ټاکلې میاشتې بلونه", empty("د دې میاشتې د نانوایۍ یا دوکان بلونه به دلته ښکاره شي.")));
 }
 
 function billForm(id) {
-  if (!state.members.length) {
-    notify("لومړی د اتاق ملګری ثبت کړئ.");
-    memberForm();
-    return;
-  }
-  const item = state.bills.find((bill) => bill.id === id);
+  const item = state.bills.find(bill => bill.id === id);
+  if (!(item && !item.owner && state.admin) && !requireMember()) return;
+  if (item?.owner && item.owner !== state.me) return;
+  const locked = item && state.vendorPayments.some(payment => payment.allocations.some(row => row.bill === id));
+  const immutable = locked ? "readonly" : "";
   const stamp = item?.stamp || selectedStamp();
   const selected = item ? new Set(item.shares.map((share) => share.member)) : null;
   const vendors = [...new Set(state.bills.map((bill) => bill.vendor))];
   const vendorOptions = [...new Set(["نانوایي", ...vendors])].map((vendor) => `<option value="${esc(vendor)}"></option>`).join("");
   showDialog(item ? "بل سمول" : "د دوکان نوی بل", `<form ${item ? 'data-manual="true"' : ""}>
-    ${field("نانوایي یا دوکان", `<input name="vendor" list="vendors" maxlength="50" value="${esc(item?.vendor || "نانوایي")}" required>`)}
+    ${field("نانوایي یا دوکان", `<input name="vendor" list="vendors" maxlength="50" value="${esc(item?.vendor || "نانوایي")}" ${immutable} required>`)}
     <datalist id="vendors">${vendorOptions}</datalist>
     ${field("د بل نوم", `<input name="title" maxlength="100" placeholder="لکه د اونۍ ډوډۍ" value="${esc(item?.title || "")}" autofocus required>`)}
-    <div class="form-row">${amountField(item ? item.amount / 100 : "")}${timestampField("د لګښت نېټه او وخت", "stamp", stamp)}</div>
-    ${attendanceChips(stamp, selected)}
+    ${locked ? '<p class="form-hint">پر دې بل پیسې ورکړل شوې دي. نوم او مقدار یې بدلولای شې. د مبلغ او وېش د بدلولو لپاره لومړی ورکړې سمې کړه.</p>' :
+      `<div class="form-row">${amountField(item ? item.amount / 100 : "")}${timestampField("د لګښت نېټه او وخت", "stamp", stamp)}</div>${attendanceChips(stamp, selected)}`}
+    ${measureFields(item)}
     ${formTail("بل خوندي کول")}
     ${item ? `<button class="danger-button" type="button" data-action="remove-bill" data-id="${item.id}">بل ړنګول</button>` : ""}
     </form>`, (data) => {
-    const participants = data.getAll("participants").map(Number);
+    const participants = locked ? item.shares.map(share => share.member) : data.getAll("participants").map(Number);
     if (!participants.length) throw new Error("لږ تر لږه یو ملګری په وېش کې شامل کړئ.");
-    const stamp = data.get("stamp");
     const record = {
-      vendor: data.get("vendor"), title: data.get("title"), amount: amountInput(data.get("amount")),
-      stamp, participants,
+      vendor: data.get("vendor"), title: data.get("title"), amount: locked ? item.amount : amountInput(data.get("amount")),
+      stamp: locked ? item.stamp : data.get("stamp"), participants, ...measureData(data),
     };
     if (item) record.id = item.id;
     return save("/api/vendor-bills", record, "د دوکان بل ثبت شو.");
@@ -218,24 +203,24 @@ function billForm(id) {
 }
 
 function vendorPaymentForm(details) {
-  const month = monthInput.value;
-  const group = vendorGroups(currentMonth()).find((item) => item.name === details.vendor);
+  if (!requireMember()) return;
+  const item = state.vendorPayments.find(payment => payment.id === Number(details.id));
+  if (item && item.payer !== state.me) return;
+  const month = item ? state.bills.find(bill => bill.id === item.allocations[0]?.bill)?.stamp.slice(0, 7) : monthInput.value;
+  const groups = vendorGroups({ bills: state.bills.filter(bill => bill.stamp.startsWith(month || "-")) });
+  const group = groups.find(candidate => candidate.name === details.vendor || candidate.payments.some(pay => pay.id === item?.id));
   if (!group) return;
-  const specific = group.bills.find((bill) => bill.id === Number(details.bill));
-  const remaining = specific ? specific.amount - specific.paid : group.total - group.paid;
-  if (remaining <= 0) {
-    notify("دا پور بشپړ ورکړل شوی.");
-    return;
-  }
-  showDialog("دوکان ته ورکړه ثبتول", `<form>
-    <p class="form-hint"><bdi>${esc(group.name)}</bdi> · ${specific ? `<bdi>${esc(specific.title)}</bdi>` : "د میاشتې بلونه"} · پاتې ${money(remaining)}</p>
-    ${field("چا دوکان ته پیسې ورکړې؟", `<select name="payer" required>${options(null)}</select>`)}
-    <div class="form-row">${amountField(remaining / 100)}${dateField(now())}</div>
-    <p class="form-hint">${specific ? "ورکړه په همدې بل کې ثبتېږي." : "ورکړه د دې میاشتې له تر ټولو پخواني پاتې بل څخه حسابېږي."}</p>
+  const specific = group.bills.find(bill => bill.id === Number(details.bill ?? (item?.allocations.length === 1 ? item.allocations[0].bill : 0)));
+  const remaining = (specific ? specific.amount - specific.paid : group.total - group.paid) + (item?.amount || 0);
+  if (remaining <= 0) { notify("دا پور بشپړ ورکړل شوی."); return; }
+  showDialog(item ? "دوکان ته ورکړه سمول" : "دوکان ته خپله ورکړه ثبتول", `<form>
+    <p class="form-hint"><bdi>${esc(group.name)}</bdi> · ${specific ? `<bdi>${esc(specific.title)}</bdi>` : "د میاشتې بلونه"} · تر ${money(remaining)} پورې</p>
+    ${field("ورکوونکی", `<input value="${esc(nameFor(state.me))}" readonly>`)}
+    <div class="form-row">${amountField((item?.amount || remaining) / 100)}${dateField(item?.day || now())}</div>
     ${formTail("ورکړه خوندي کول")}</form>`, (data) => {
-    const record = { vendor: group.name, payer: Number(data.get("payer")), amount: amountInput(data.get("amount")),
-      day: data.get("day"), month };
+    const record = { vendor: group.name, payer: state.me, amount: amountInput(data.get("amount")), day: data.get("day"), month };
     if (specific) record.bill = specific.id;
+    if (item) record.id = item.id;
     return save("/api/vendor-payments", record, "دوکان ته ورکړه ثبت شوه.");
   });
 }

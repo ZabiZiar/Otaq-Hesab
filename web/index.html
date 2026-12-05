@@ -7,12 +7,13 @@
   <title>اتاق حساب</title>
   <link rel="stylesheet" href="/app.css">
   <script defer src="/room.js"></script>
+  <script defer src="/details.js"></script>
   <script defer src="/app.js"></script>
 </head>
 <body>
   <section id="gate" class="gate">
     <div class="gate-card">
-      <span class="brand-icon" aria-hidden="true">▤</span>
+      <img class="brand-icon" src="/logo.svg" alt="">
       <h1>اتاق حساب</h1>
       <p>ګډ لګښتونه او د اتاق د ملګرو حساب</p>
       <form id="login">
@@ -21,11 +22,13 @@
         <button class="primary" type="submit">حساب ته ننوتل <span aria-hidden="true">←</span></button>
         <small id="login-error" class="form-error" role="alert"></small>
       </form>
+      <button id="choose-account" class="primary" type="button" hidden>خپل شخصي حساب پرانیزه</button>
+      <p id="gate-hint" class="form-hint" role="status"></p>
     </div>
   </section>
   <div id="shell" class="shell" hidden>
     <aside class="sidebar">
-      <div class="brand"><span class="brand-icon" aria-hidden="true">▤</span><strong>اتاق حساب</strong></div>
+      <div class="brand"><img class="brand-icon" src="/logo.svg" alt=""><strong>اتاق حساب</strong></div>
       <nav aria-label="اصلي مېنو">
         <button data-view="dashboard" aria-current="page"><span class="nav-icon" aria-hidden="true">▦</span> لنډیز</button>
         <button data-view="expenses"><span class="nav-icon" aria-hidden="true">▤</span> لګښتونه</button>
@@ -43,6 +46,10 @@
       <header class="topbar">
         <div class="top-info"><span id="status" class="status"><i></i><span>له اتاق سره نښتی</span></span></div>
         <div class="actions">
+          <button id="account" type="button" class="ghost" data-action="my-account">زما حساب</button>
+          <label class="theme-control"><span class="sr-only">د رنګ حالت</span><select id="theme">
+            <option value="system">د موبایل حالت</option><option value="light">روښانه</option><option value="dark">تیاره</option>
+          </select></label>
           <label class="month-control"><span>میاشت</span><input id="month" type="month" aria-label="د حساب میاشت" dir="ltr"></label>
           <button id="mobile-share" type="button" class="ghost mobile-share" aria-label="د اتاق لینک">⌁</button>
           <button id="add-expense" type="button" class="primary"><span aria-hidden="true">＋</span> لګښت ثبتول</button>

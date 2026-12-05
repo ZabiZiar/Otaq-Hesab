@@ -1,6 +1,7 @@
 package af.ziar.otaqhesab;
 
 import android.net.ConnectivityManager;
+import android.net.LinkAddress;
 import android.net.LinkProperties;
 import android.net.Network;
 import android.net.NetworkCapabilities;
@@ -10,7 +11,10 @@ import android.os.Build;
 import org.json.JSONObject;
 
 import java.io.InputStream;
+import java.net.DatagramPacket;
+import java.net.DatagramSocket;
 import java.net.HttpURLConnection;
+import java.util.Arrays;
 import java.net.Inet4Address;
 import java.net.InetAddress;
 import java.net.InterfaceAddress;
@@ -53,7 +57,7 @@ final class HotspotNetwork {
             for (NetworkInterface adapter : Collections.list(NetworkInterface.getNetworkInterfaces())) {
                 String name = adapter.getName();
                 if (!adapter.isUp() || adapter.isLoopback() || uplinks.contains(name)
-                        || !name.matches("(?:wlan|swlan|ap|softap|wifiap)[0-9]+|ap_br_[a-z0-9_]+")) continue;
+                        || !name.matches("(?:wlan|swlan|ap|softap|wifiap|p2p)[0-9]+|(?:ap_br_|p2p-)[a-z0-9_-]+")) continue;
                 for (InterfaceAddress link : adapter.getInterfaceAddresses()) {
                     if (privateIpv4(link.getAddress()) && link.getNetworkPrefixLength() >= 8
                             && link.getNetworkPrefixLength() <= 30) {
@@ -85,6 +89,34 @@ final class HotspotNetwork {
                 Room room = probe(network, "http://" + gateway.getHostAddress() + ":8787/");
                 if (room != null) return room;
             }
+            Room broadcast = findBroadcast(network, link);
+            if (broadcast != null) return broadcast;
+        }
+        return null;
+    }
+
+    private static Room findBroadcast(Network network, LinkProperties link) {
+        byte[] request = "otaq-hesab:find:1".getBytes(StandardCharsets.US_ASCII);
+        byte[] expected = "otaq-hesab:room:1".getBytes(StandardCharsets.US_ASCII);
+        try (DatagramSocket socket = new DatagramSocket()) {
+            network.bindSocket(socket);
+            socket.setBroadcast(true);
+            socket.setSoTimeout(420);
+            socket.send(new DatagramPacket(request, request.length, InetAddress.getByName("255.255.255.255"), 8788));
+            for (LinkAddress local : link.getLinkAddresses()) {
+                if (!privateIpv4(local.getAddress()) || local.getPrefixLength() < 8 || local.getPrefixLength() > 30) continue;
+                byte[] address = local.getAddress().getAddress();
+                for (int bit = local.getPrefixLength(); bit < 32; bit++) address[bit / 8] |= 1 << (7 - bit % 8);
+                socket.send(new DatagramPacket(request, request.length, InetAddress.getByAddress(address), 8788));
+            }
+            byte[] bytes = new byte[expected.length + 1];
+            DatagramPacket reply = new DatagramPacket(bytes, bytes.length);
+            socket.receive(reply);
+            if (Arrays.equals(expected, Arrays.copyOf(bytes, reply.getLength())) && privateIpv4(reply.getAddress())) {
+                return probe(network, "http://" + reply.getAddress().getHostAddress() + ":8787/");
+            }
+        } catch (Exception ignored) {
+            // Not every hotspot forwards local broadcasts. Gateway probing remains available.
         }
         return null;
     }
@@ -94,8 +126,8 @@ final class HotspotNetwork {
         try {
             request = (HttpURLConnection) network.openConnection(new URL(origin + "api/auto-join"), Proxy.NO_PROXY);
             request.setInstanceFollowRedirects(false);
-            request.setConnectTimeout(950);
-            request.setReadTimeout(1100);
+            request.setConnectTimeout(460);
+            request.setReadTimeout(650);
             request.setRequestProperty("X-Otaq-Client", "1");
             if (request.getResponseCode() != 200) return null;
             try (InputStream response = request.getInputStream()) {

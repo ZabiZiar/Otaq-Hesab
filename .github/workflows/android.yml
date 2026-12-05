@@ -29,6 +29,7 @@ jobs:
         run: |
           node --check web/app.js
           node --check web/room.js
+          node --check web/details.js
           node tests/web-calculations.js
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3

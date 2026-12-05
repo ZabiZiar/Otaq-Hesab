@@ -104,16 +104,21 @@ def save_absence(db, member, departed, returned, existing=None):
         raise UserError("د تګ او راتګ ثبت پیدا نه شو.")
 
 
-def add_bill(db, vendor, title, amount, stamp, participants):
-    bill = db.execute("INSERT INTO vendor_bills(vendor, title, amount, stamp) VALUES(?, ?, ?, ?)", (vendor, title, amount, stamp)).lastrowid
+def add_bill(db, vendor, title, amount, stamp, participants, *, owner, measurement):
+    bill = db.execute("INSERT INTO vendor_bills(vendor, title, amount, stamp, owner, quantity, unit) VALUES(?, ?, ?, ?, ?, ?, ?)", (vendor, title, amount, stamp, owner, *measurement)).lastrowid
     db.executemany("INSERT INTO vendor_shares(bill, member, amount) VALUES(?, ?, ?)",
                    [(bill, member, share) for member, share in equal_shares(amount, participants)])
 
 
-def edit_bill(db, bill, vendor, title, amount, stamp, participants):
+def edit_bill(db, bill, vendor, title, amount, stamp, participants, *, measurement):
     if db.execute("SELECT 1 FROM vendor_allocations WHERE bill=?", (bill,)).fetchone():
-        raise UserError("د دې بل ورکړې لومړی وګورئ. تر هغو بل نشي بدلېدای.")
-    cursor = db.execute("UPDATE vendor_bills SET vendor=?, title=?, amount=?, stamp=? WHERE id=?", (vendor, title, amount, stamp, bill))
+        previous = db.execute("SELECT vendor, amount, stamp FROM vendor_bills WHERE id=?", (bill,)).fetchone()
+        members = [row["member"] for row in db.execute("SELECT member FROM vendor_shares WHERE bill=? ORDER BY member", (bill,))]
+        if (previous["vendor"], previous["amount"], previous["stamp"], members) != (vendor, amount, stamp, participants):
+            raise UserError("پر دې بل پیسې ورکړل شوې دي. د مبلغ یا وېش لپاره لومړی ورکړې سمې کړئ.")
+        db.execute("UPDATE vendor_bills SET title=?, quantity=?, unit=? WHERE id=?", (title, *measurement, bill))
+        return
+    cursor = db.execute("UPDATE vendor_bills SET vendor=?, title=?, amount=?, stamp=?, quantity=?, unit=? WHERE id=?", (vendor, title, amount, stamp, *measurement, bill))
     if not cursor.rowcount:
         raise UserError("بل پیدا نه شو.")
     db.execute("DELETE FROM vendor_shares WHERE bill=?", (bill,))
@@ -121,7 +126,9 @@ def edit_bill(db, bill, vendor, title, amount, stamp, participants):
                    [(bill, member, share) for member, share in equal_shares(amount, participants)])
 
 
-def pay_vendor(db, vendor, payer, amount, day, month, bill=None):
+def pay_vendor(db, vendor, payer, amount, day, month, bill=None, existing=None):
+    if existing is not None:
+        db.execute("DELETE FROM vendor_allocations WHERE payment=?", (existing,))
     candidates = db.execute(
         """SELECT b.id, b.amount - COALESCE(SUM(a.amount), 0) AS remaining
            FROM vendor_bills b LEFT JOIN vendor_allocations a ON a.bill=b.id
@@ -131,8 +138,13 @@ def pay_vendor(db, vendor, payer, amount, day, month, bill=None):
     ).fetchall()
     if sum(row["remaining"] for row in candidates) < amount:
         raise UserError("ورکړه د ټاکلي بل یا د میاشتې له پاتې پور څخه زیاته ده. حساب بیا وګورئ.")
-    payment = db.execute("INSERT INTO vendor_payments(vendor, payer, amount, day) VALUES(?, ?, ?, ?)",
-                         (vendor, payer, amount, day)).lastrowid
+    if existing is None:
+        payment = db.execute("INSERT INTO vendor_payments(vendor, payer, amount, day) VALUES(?, ?, ?, ?)",
+                             (vendor, payer, amount, day)).lastrowid
+    else:
+        payment = existing
+        db.execute("UPDATE vendor_payments SET vendor=?, payer=?, amount=?, day=? WHERE id=?",
+                   (vendor, payer, amount, day, existing))
     for row in candidates:
         used = min(amount, row["remaining"])
         db.execute("INSERT INTO vendor_allocations(payment, bill, amount) VALUES(?, ?, ?)", (payment, row["id"], used))

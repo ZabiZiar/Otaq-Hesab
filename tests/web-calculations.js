@@ -16,7 +16,7 @@ const document = {
 };
 
 const engine = vm.createContext({ document, setInterval() {} });
-for (const file of ["room.js", "app.js"]) {
+for (const file of ["room.js", "details.js", "app.js"]) {
   const script = path.join(__dirname, "..", "web", file);
   vm.runInContext(fs.readFileSync(script, "utf8"), engine, { filename: file });
 }

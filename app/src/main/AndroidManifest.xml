@@ -6,7 +6,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
-    <application android:label="اتاق حساب" android:icon="@drawable/ic_room"
+    <application android:label="اتاق حساب ۳" android:icon="@drawable/ic_room"
         android:theme="@style/RoomTheme" android:supportsRtl="true" android:allowBackup="false"
         android:usesCleartextTraffic="true">
         <activity android:name=".MainActivity" android:exported="true">

@@ -28,8 +28,15 @@ class RoomTest(unittest.TestCase):
         self.worker = Thread(target=self.server.serve_forever, kwargs={"poll_interval": .025}, daemon=True)
         self.worker.start()
         self.addCleanup(self.stop)
-        for name in ("احمد", "علي", "زیار", "ویاړ"):
-            self.assertEqual(self.call("/api/members", {"name": name})[0], 200)
+        self.tokens = {}
+        for index, name in enumerate(("احمد", "علي", "زیار", "ویاړ"), 1):
+            self.assertEqual(self.call("/api/members", {"name": name, "invite": "123456"})[0], 200)
+            status, signed = self.call("/api/sign-in", {"member": index, "pin": "123456", "newPin": f"45678{index}"})
+            self.assertEqual(status, 200)
+            self.tokens[index] = signed["token"]
+
+    def actor(self, index):
+        return {"X-Otaq-Member": self.tokens[index]}
 
     def stop(self):
         self.server.shutdown()
@@ -38,6 +45,13 @@ class RoomTest(unittest.TestCase):
 
     def call(self, endpoint, data=None, authorized=True, extra_headers=None):
         headers = {"Authorization": f"Bearer {self.server.room_code}"} if authorized else {}
+        if data and authorized:
+            index = ({"/api/expenses": "payer", "/api/payments": "sender",
+                      "/api/vendor-payments": "payer", "/api/absences": "member"}.get(endpoint))
+            if index and data.get(index) in self.tokens:
+                headers.update(self.actor(data[index]))
+            elif endpoint == "/api/vendor-bills" and 1 in self.tokens:
+                headers.update(self.actor(1))
         headers.update(extra_headers or {})
         body = None
         if data is not None:
@@ -95,8 +109,8 @@ class RoomTest(unittest.TestCase):
         self.assertEqual(first["allocations"], [{"bill": older, "amount": 90000}, {"bill": newer, "amount": 10000}])
         self.assertEqual(self.payment(20000, 3, bill=newer)[0], 200)
         self.assertEqual(self.payment(1, 4)[0], 400)
-        self.assertEqual(self.call("/api/remove", {"kind": "bill", "id": older})[0], 400)
-        self.assertEqual(self.call("/api/remove", {"kind": "vendor-payment", "id": first["id"]})[0], 200)
+        self.assertEqual(self.call("/api/remove", {"kind": "bill", "id": older}, extra_headers=self.actor(1))[0], 400)
+        self.assertEqual(self.call("/api/remove", {"kind": "vendor-payment", "id": first["id"]}, extra_headers=self.actor(2))[0], 200)
         self.assertEqual(self.payment(90000, 2, bill=older)[0], 200)
         status, csv = self.call("/api/export?month=2026-12")
         self.assertEqual(status, 200)
@@ -142,13 +156,15 @@ class RoomTest(unittest.TestCase):
         self.assertEqual(peer("127.0.1.2", "/api/auto-join", {"X-Otaq-Client": "1"})[0], 404)
         self.assertEqual(peer(addresses[0], "/api/auto-join")[0], 404)
         sessions = []
-        for address in addresses:
+        for address, index in zip(addresses, [3, 4]):
             status, result = peer(address, "/api/auto-join", {"X-Otaq-Client": "1"})
             self.assertEqual(status, 200)
             self.assertEqual(result["protocol"], "otaq-hotspot-1")
             self.assertEqual(result["room"], self.server.room_id)
             self.assertNotEqual(result["token"], self.server.room_code)
-            sessions.append({"Authorization": "Bearer " + result["token"]})
+            gate = {"Authorization": "Bearer " + result["token"]}
+            self.assertEqual(peer(address, "/api/state", gate)[0], 403)
+            sessions.append({**gate, **self.actor(index)})
 
         first = self.call("/api/state")[1]["version"]
         watching = Event()
@@ -172,12 +188,19 @@ class RoomTest(unittest.TestCase):
                         "day": "2026-12-05", "participants": [1, 3, 4]}
                 status, result = peer(addresses[0], "/api/expenses", sessions[0], data)
                 self.assertEqual(status, 200)
-                self.assertEqual(owner.result(timeout=3), (200, result))
-                self.assertEqual(guest.result(timeout=3), (200, result))
+                owner_status, owner_state = owner.result(timeout=3)
+                guest_status, guest_state = guest.result(timeout=3)
+                self.assertEqual((owner_status, guest_status), (200, 200))
+                self.assertEqual(owner_state["expenses"], result["expenses"])
+                self.assertEqual(guest_state["expenses"], result["expenses"])
+                self.assertTrue(owner_state["admin"])
+                self.assertEqual(guest_state["me"], 4)
 
-        status, next_state = self.call("/api/members", {"name": "حامد"})
+        status, next_state = self.call("/api/members", {"name": "حامد", "invite": "123457"})
         self.assertEqual(status, 200)
-        self.assertEqual(peer(addresses[0], "/api/state?since=" + result["version"], sessions[0]), (200, next_state))
+        status, peer_state = peer(addresses[0], "/api/state?since=" + result["version"], sessions[0])
+        self.assertEqual(status, 200)
+        self.assertEqual(peer_state["members"], next_state["members"])
         self.server.hotspot_routes = {}
         self.assertEqual(peer(addresses[0], "/api/state", sessions[0])[0], 401)
 
@@ -186,12 +209,54 @@ class RoomTest(unittest.TestCase):
         with patch.object(room_server, "SYNC_WAIT", 0.02):
             self.assertEqual(self.call("/api/state?since=" + initial), (204, None))
         headers = {"X-Otaq-Operation": "0a" * 16}
-        first = self.call("/api/members", {"name": "حامد"}, extra_headers=headers)
-        second = self.call("/api/members", {"name": "حامد"}, extra_headers=headers)
+        first = self.call("/api/members", {"name": "حامد", "invite": "123457"}, extra_headers=headers)
+        second = self.call("/api/members", {"name": "حامد", "invite": "123457"}, extra_headers=headers)
         self.assertEqual(first, second)
         self.assertEqual(first[0], 200)
         self.assertEqual(len(first[1]["members"]), 5)
-        self.assertEqual(self.call("/api/members", {"name": "بل نوم"}, extra_headers=headers)[0], 400)
+        self.assertEqual(self.call("/api/members", {"name": "بل نوم", "invite": "123458"}, extra_headers=headers)[0], 400)
+
+    def test_personal_ownership_archive_profile_and_quantity(self):
+        data = {"title": "اوړه", "amount": 40000, "payer": 3, "category": "groceries",
+                "day": "2026-12-05", "participants": [2, 3], "quantity": "1.5", "unit": "کیلو"}
+        self.assertEqual(self.call("/api/expenses", data, extra_headers=self.actor(2))[0], 403)
+        status, state = self.call("/api/expenses", data)
+        self.assertEqual(status, 200)
+        item = state["expenses"][0]
+        self.assertEqual((item["quantity"], item["unit"]), ("1.5", "کیلو"))
+        forged = {**data, "payer": 2, "id": item["id"]}
+        self.assertEqual(self.call("/api/expenses", forged)[0], 403)
+        self.assertEqual(self.call("/api/remove", {"kind": "expense", "id": item["id"]}, extra_headers=self.actor(2))[0], 403)
+        status, revised = self.call("/api/expenses", {**data, "id": item["id"], "quantity": "2"})
+        self.assertEqual(status, 200)
+        self.assertEqual(revised["expenses"][0]["quantity"], "2")
+        self.assertEqual(self.call("/api/profile", {"name": "زیار نوی"}, extra_headers=self.actor(3))[0], 200)
+        self.assertEqual(self.call("/api/archive", {"member": 3, "active": False})[0], 200)
+        self.assertEqual(self.call("/api/expenses", data)[0], 403)
+        state = self.call("/api/state")[1]
+        self.assertEqual(state["expenses"][0]["payer"], 3)
+        person = next(person for person in state["members"] if person["id"] == 3)
+        self.assertEqual((person["active"], person["name"]), (0, "زیار نوی"))
+
+    def test_bill_description_can_be_edited_after_payment(self):
+        bill = self.bill()
+        self.assertEqual(self.payment(20000, 1, bill=bill)[0], 200)
+        record = {"id": bill, "vendor": "نانوایي", "title": "سم شوی نوم", "amount": 90000,
+                  "stamp": "2026-12-05T19:00", "participants": [1, 3, 4], "quantity": "3", "unit": "دانه"}
+        self.assertEqual(self.call("/api/vendor-bills", record, extra_headers=self.actor(2))[0], 403)
+        self.assertEqual(self.call("/api/vendor-bills", record)[0], 200)
+        self.assertEqual(self.call("/api/vendor-bills", {**record, "amount": 10000})[0], 400)
+
+    def test_one_time_invitation_and_backup_restore(self):
+        self.assertEqual(self.call("/api/sign-in", {"member": 1, "pin": "123456", "newPin": "554321"})[0], 403)
+        snapshot = android_host.backup(self.home.name, self.home.name)
+        with tempfile.TemporaryDirectory() as folder:
+            android_host.restore(folder, snapshot)
+            with room_server.create_server(folder, 0) as restored, room_server.database(restored.db_path) as db:
+                self.assertEqual(len(room_server.load_state(db)["members"]), 4)
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM member_sessions").fetchone()[0], 0)
+                with self.assertRaises(ValueError):
+                    android_host.restore(folder, snapshot)
 
     def test_hotspot_routes_reject_nonprivate_or_outside_peers(self):
         routes = room_server.hotspot_routes("192.168.43.1/24\n172.20.10.1/28\n127.0.0.1/8\n8.8.8.8/24\ninvalid")

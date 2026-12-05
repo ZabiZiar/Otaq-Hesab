@@ -53,7 +53,7 @@ public final class RoomService extends Service {
                     });
                 }
             }
-            networkTimer.postDelayed(this, 1800);
+            networkTimer.postDelayed(this, 700);
         }
     };
 
@@ -72,7 +72,7 @@ public final class RoomService extends Service {
             throw new IOException("Unable to create Web asset directory");
         }
         byte[] buffer = new byte[8192];
-        for (String file : new String[]{"index.html", "app.css", "app.js", "room.js"}) {
+        for (String file : new String[]{"index.html", "app.css", "app.js", "room.js", "details.js", "logo.svg"}) {
             try (InputStream input = getAssets().open(file);
                  OutputStream output = new java.io.FileOutputStream(new File(web, file))) {
                 int count;

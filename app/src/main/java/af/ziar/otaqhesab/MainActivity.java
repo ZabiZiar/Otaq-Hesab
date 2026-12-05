@@ -10,6 +10,11 @@ import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.net.ConnectivityManager;
+import android.net.LinkProperties;
+import android.net.Network;
+import android.net.NetworkCapabilities;
+import android.net.NetworkRequest;
+import android.content.res.Configuration;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -20,6 +25,8 @@ import android.view.View;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebView;
+import android.webkit.WebChromeClient;
+import android.webkit.ValueCallback;
 import android.webkit.WebViewClient;
 import android.widget.Button;
 import android.widget.EditText;
@@ -43,6 +50,9 @@ import java.util.concurrent.Executors;
 
 public final class MainActivity extends Activity {
     private static final int EXPORT_DOCUMENT = 10;
+    private static final int PHOTO_DOCUMENT = 11;
+    private static final int IMPORT_DOCUMENT = 12;
+    private ValueCallback<Uri[]> photoPicker;
     private static final int BG = Color.rgb(12, 17, 26);
     private static final int PANEL = Color.rgb(21, 30, 44);
     private static final int TEXT = Color.rgb(242, 245, 251);
@@ -59,12 +69,28 @@ public final class MainActivity extends Activity {
     private WebView web;
     private HotspotNetwork.Room autoRoom;
     private boolean discovery = true;
+    private boolean openHostWhenReady;
     private boolean visible;
     private Button discoverButton;
     private TextView discoveryStatus;
     private int discoveryGeneration;
     private boolean probeRunning;
     private long nextProbe;
+    private boolean wifiCallbackRegistered;
+    private final ConnectivityManager.NetworkCallback wifiChanges = new ConnectivityManager.NetworkCallback() {
+        @Override public void onAvailable(Network network) { networkChanged(); }
+        @Override public void onLinkPropertiesChanged(Network network, LinkProperties links) { networkChanged(); }
+        @Override public void onLost(Network network) { networkChanged(); }
+    };
+
+    private void networkChanged() {
+        ui.post(() -> {
+            if (!visible) return;
+            nextProbe = 0;
+            ui.removeCallbacks(monitor);
+            ui.post(monitor);
+        });
+    }
     private boolean wifiBound;
     private boolean webReady;
     private boolean webLoadFailed;
@@ -73,15 +99,23 @@ public final class MainActivity extends Activity {
     private List<String> addresses = Collections.emptyList();
     private final Runnable monitor = new Runnable() {
         @Override public void run() {
-            if (web == null) refreshHostCard();
+            if (web == null) {
+                refreshHostCard();
+                if (openHostWhenReady && running()) {
+                    openHostWhenReady = false;
+                    showRoom(RoomService.LOCAL_URL, true);
+                }
+            }
             if (visible && discovery && (web == null || autoRoom != null) && !running()
                     && !RoomService.STARTING.equals(RoomService.status)
                     && android.os.SystemClock.elapsedRealtime() >= nextProbe) discoverRoom();
-            ui.postDelayed(this, 1000);
+            ui.postDelayed(this, 460);
         }
     };
 
     @Override public void onCreate(Bundle saved) {
+        int theme = getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
+        setTheme(theme == Configuration.UI_MODE_NIGHT_YES ? R.style.RoomTheme : R.style.RoomThemeLight);
         super.onCreate(saved);
         if (saved != null && saved.getString("pendingExport") != null) {
             pendingFile = new File(getCacheDir(), saved.getString("pendingExport"));
@@ -97,12 +131,19 @@ public final class MainActivity extends Activity {
     @Override protected void onStart() {
         super.onStart();
         visible = true;
+        getSystemService(ConnectivityManager.class).registerNetworkCallback(
+                new NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI).build(), wifiChanges);
+        wifiCallbackRegistered = true;
         nextProbe = 0;
         ui.post(monitor);
     }
 
     @Override protected void onStop() {
         visible = false;
+        if (wifiCallbackRegistered) {
+            getSystemService(ConnectivityManager.class).unregisterNetworkCallback(wifiChanges);
+            wifiCallbackRegistered = false;
+        }
         discoveryGeneration++;
         ui.removeCallbacks(monitor);
         super.onStop();
@@ -202,6 +243,7 @@ public final class MainActivity extends Activity {
         add(root, discoverButton, 8);
         add(root, button("د براوزر لینک یا IP کارول", false, ignored -> joinDialog()), 8);
         add(root, button("SQLite بیک اپ جوړول", false, ignored -> backup()), 8);
+        add(root, button("پخوانی حساب راوستل", false, ignored -> importBackup()), 8);
         refreshHostCard();
         reflectDiscovery();
     }
@@ -228,7 +270,7 @@ public final class MainActivity extends Activity {
             final HotspotNetwork.Room candidate = found;
             ui.post(() -> {
                 probeRunning = false;
-                nextProbe = android.os.SystemClock.elapsedRealtime() + 2200;
+                nextProbe = android.os.SystemClock.elapsedRealtime() + (candidate == null ? 600 : 2400);
                 if (!visible || attempt != discoveryGeneration || !discovery || running()
                         || RoomService.STARTING.equals(RoomService.status) || candidate == null
                         || (web != null && autoRoom == null)) return;
@@ -294,9 +336,11 @@ public final class MainActivity extends Activity {
         discoveryGeneration++;
         Intent service = new Intent(this, RoomService.class);
         if (running()) {
+            openHostWhenReady = false;
             stopService(service);
             return;
         }
+        openHostWhenReady = true;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(service);
         else startService(service);
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
@@ -393,9 +437,23 @@ public final class MainActivity extends Activity {
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
         settings.setAllowFileAccess(false);
-        settings.setAllowContentAccess(false);
+        settings.setAllowContentAccess(true);
         if (ownHost) browser.addJavascriptInterface(new HostExport(), "OtaqAndroid");
         else settings.setUserAgentString(settings.getUserAgentString() + " OtaqGuest");
+        browser.setWebChromeClient(new WebChromeClient() {
+            @Override public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams options) {
+                if (photoPicker != null) photoPicker.onReceiveValue(null);
+                photoPicker = callback;
+                Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("image/*").addCategory(Intent.CATEGORY_OPENABLE);
+                try {
+                    startActivityForResult(pick, PHOTO_DOCUMENT);
+                } catch (android.content.ActivityNotFoundException unavailable) {
+                    photoPicker = null;
+                    callback.onReceiveValue(null);
+                }
+                return true;
+            }
+        });
         Uri origin = Uri.parse(address);
         browser.setWebViewClient(new WebViewClient() {
             @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
@@ -473,8 +531,59 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private void importBackup() {
+        if (running() || RoomService.STARTING.equals(RoomService.status)) {
+            message("لومړی سرور بند کړه، بیا پخوانی حساب راوړه.");
+            return;
+        }
+        new AlertDialog.Builder(this).setTitle("پخوانی حساب راوستل")
+                .setMessage("د اتاق حساب د SQLite بیک اپ فایل وټاکه. په دې نسخه کې تر لومړي ملګري ثبتولو مخکې بیک اپ راوړلای شې.")
+                .setNegativeButton("بندول", null).setPositiveButton("فایل ټاکل", (dialog, which) -> {
+                    Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*").addCategory(Intent.CATEGORY_OPENABLE);
+                    startActivityForResult(picker, IMPORT_DOCUMENT);
+                }).show();
+    }
+
+    private void restoreBackup(Uri uri) {
+        finder.execute(() -> {
+            File staged = null;
+            try {
+                staged = File.createTempFile("room-import-", ".sqlite3", getCacheDir());
+                try (InputStream input = getContentResolver().openInputStream(uri);
+                     OutputStream output = new java.io.FileOutputStream(staged)) {
+                    if (input == null) throw new java.io.IOException("Could not open backup");
+                    byte[] buffer = new byte[8192];
+                    int bytes;
+                    long total = 0;
+                    while ((bytes = input.read(buffer)) != -1) {
+                        total += bytes;
+                        if (total > 80_000_000) throw new java.io.IOException("Backup size exceeds limit");
+                        output.write(buffer, 0, bytes);
+                    }
+                }
+                File data = new File(getFilesDir(), "data");
+                RoomService.python(this).getModule("android_host").callAttr("restore", data.getAbsolutePath(), staged.getAbsolutePath());
+                ui.post(() -> message("پخوانی حساب راوړل شو. اوس سرور چالان کړه."));
+            } catch (Exception error) {
+                android.util.Log.w("OtaqBackup", "Unable to import room backup", error);
+                ui.post(() -> message("بیک اپ راوړل نشو. سرور بند او سم SQLite بیک اپ وټاکه."));
+            } finally {
+                if (staged != null) staged.delete();
+            }
+        });
+    }
+
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if (request == IMPORT_DOCUMENT) {
+            if (result == RESULT_OK && data != null && data.getData() != null) restoreBackup(data.getData());
+            return;
+        }
+        if (request == PHOTO_DOCUMENT) {
+            if (photoPicker != null) photoPicker.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(result, data));
+            photoPicker = null;
+            return;
+        }
         if (request != EXPORT_DOCUMENT || pendingFile == null) return;
         File file = pendingFile;
         pendingFile = null;

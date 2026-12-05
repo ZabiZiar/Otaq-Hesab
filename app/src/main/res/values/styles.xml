@@ -6,4 +6,10 @@
         <item name="android:colorAccent">#FFB78D</item>
         <item name="android:windowLightStatusBar">false</item>
     </style>
+    <style name="RoomThemeLight" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">#0C111A</item>
+        <item name="android:statusBarColor">#0C111A</item>
+        <item name="android:navigationBarColor">#101724</item>
+        <item name="android:colorAccent">#6346CA</item>
+    </style>
 </resources>
