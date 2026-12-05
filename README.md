@@ -18,11 +18,7 @@
 
 ## په GitHub کې APK جوړول
 
-۱. نوی **Private** Repository جوړ کړئ. د ZIP دننه د پروژې د فولډر **محتویات** د Repository ریښې ته پورته کړئ. `app/`، `web/`، `tests/` او د Gradle فایلونه باید په ریښه کې وي.
-
-۲. دا ورک‌فلو هم په خپل ځای کې پورته کړئ: `.github/workflows/android.yml`. که د موبایل براوزر پټ `.github` فولډر نه پورته کوي، په GitHub کې **Add file → Create new file** وټاکئ، په نوم کې `.github/workflows/android.yml` ولیکئ او د ZIP د هماغه فایل متن نقل کړئ.
-
-۳. په **Actions → Android APK** کې وروستی Run وګورئ. که اړتیا وي، **Run workflow** ووهئ. د بریالي Run په وروستۍ برخه کې **Artifacts → Otaq-Hesab-APK** د APK فایل لري.
+په دې Repository کې **Actions → Android APK** پرانیزئ. د `main` څانګې لپاره **Run workflow** هم کارولای شئ. کله چې Run بریالی شي، له **Artifacts → Otaq-Hesab-APK** څخه ZIP ښکته کړئ او `Otaq-Hesab.apk` ترې راوباسئ.
 
 د Android Studio لپاره د پروژې ریښه پرانیزئ. لاسي build د JDK 17، Python 3.10، Gradle 8.10.2 او Android SDK 35 سره د `gradle :app:assembleDebug` له لارې کېږي. د Actions APK د ازموینې لپاره Debug لاسلیک لري. د بېلابېلو GitHub runners Debug لاسلیکونه ممکن سره بدل وي. د نوي APK تر نصبولو مخکې د زړو حسابونو SQLite بیک اپ وساتئ. د دوامداره اپډېټونو لپاره یو ثابت شخصي لاسلیک وکاروئ.
 
